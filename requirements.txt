@@ -1,0 +1,7 @@
+
+psycopg[binary]
+python-dotenv
+bcrypt
+reportlab
+matplotlib
+pytest

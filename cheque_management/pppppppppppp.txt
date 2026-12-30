@@ -1,0 +1,968 @@
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+import bcrypt
+
+from database.connection import get_connection
+
+
+class UserRoleWindow:
+
+    def __init__(self, parent):
+        self.parent = parent
+        self.window = tk.Toplevel(parent)
+        self.window.title("SmartBank - User & Role Management")
+        self.window.geometry("1150x700")
+        self.window.minsize(950, 600)
+
+        self.setup_ui()
+        self.load_users()
+        self.load_roles()
+        self.load_permissions()
+
+    def setup_ui(self):
+        header = tk.Frame(self.window, bg="#17365D", height=65)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+
+        tk.Label(
+            header,
+            text="USER & ROLE MANAGEMENT",
+            bg="#17365D",
+            fg="white",
+            font=("Arial", 19, "bold")
+        ).pack(pady=17)
+
+        self.tabs = ttk.Notebook(self.window)
+        self.tabs.pack(fill="both", expand=True, padx=12, pady=12)
+
+        self.user_tab = ttk.Frame(self.tabs)
+        self.role_tab = ttk.Frame(self.tabs)
+        self.assignment_tab = ttk.Frame(self.tabs)
+        self.permission_tab = ttk.Frame(self.tabs)
+
+        self.tabs.add(self.user_tab, text="Users")
+        self.tabs.add(self.role_tab, text="Roles")
+        self.tabs.add(self.assignment_tab, text="Assign Roles")
+        self.tabs.add(self.permission_tab, text="Permissions")
+
+        self.build_user_tab()
+        self.build_role_tab()
+        self.build_assignment_tab()
+        self.build_permission_tab()
+
+    def build_user_tab(self):
+        form = ttk.LabelFrame(
+            self.user_tab, text="User Information", padding=12
+        )
+        form.pack(fill="x", padx=10, pady=10)
+
+        self.username_var = tk.StringVar()
+        self.fullname_var = tk.StringVar()
+        self.email_var = tk.StringVar()
+        self.password_var = tk.StringVar()
+
+        fields = [
+            ("Username", self.username_var),
+            ("Full Name", self.fullname_var),
+            ("Email", self.email_var),
+            ("Password", self.password_var),
+        ]
+
+        for i, (label, variable) in enumerate(fields):
+            ttk.Label(form, text=label).grid(
+                row=i // 2 * 2, column=(i % 2) * 2,
+                padx=8, pady=5, sticky="w"
+            )
+            entry = ttk.Entry(
+                form, textvariable=variable, width=30
+            )
+            entry.grid(
+                row=i // 2 * 2, column=(i % 2) * 2 + 1,
+                padx=8, pady=5, sticky="ew"
+            )
+            if label == "Password":
+                entry.config(show="*")
+
+        buttons = ttk.Frame(form)
+        buttons.grid(row=4, column=0, columnspan=4, pady=10)
+
+        ttk.Button(
+            buttons, text="Add User", command=self.add_user
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            buttons, text="Update User", command=self.update_user
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            buttons, text="Activate / Deactivate",
+            command=self.toggle_user
+        ).pack(side="left", padx=5)
+
+        ttk.Button(
+            buttons, text="Clear", command=self.clear_user_form
+        ).pack(side="left", padx=5)
+
+        columns = (
+            "user_id", "username", "full_name",
+            "email", "status"
+        )
+
+        self.user_tree = ttk.Treeview(
+            self.user_tab, columns=columns,
+            show="headings", height=15
+        )
+
+        headings = {
+            "user_id": "ID",
+            "username": "Username",
+            "full_name": "Full Name",
+            "email": "Email",
+            "status": "Status",
+        }
+
+        for col in columns:
+            self.user_tree.heading(col, text=headings[col])
+            self.user_tree.column(col, width=150)
+
+        self.user_tree.pack(
+            fill="both", expand=True, padx=10, pady=10
+        )
+        self.user_tree.bind(
+            "<<TreeviewSelect>>", self.select_user
+        )
+
+    def load_users(self):
+        self.user_tree.delete(*self.user_tree.get_children())
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT user_id, username, full_name,
+                       email, is_active
+                FROM users
+                ORDER BY user_id
+            """)
+
+            for row in cur.fetchall():
+                self.user_tree.insert(
+                    "", "end",
+                    values=(
+                        row[0], row[1], row[2],
+                        row[3] or "",
+                        "Active" if row[4] else "Inactive"
+                    )
+                )
+            cur.close()
+        except Exception as e:
+            messagebox.showerror("Database Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def select_user(self, event=None):
+        selected = self.user_tree.selection()
+        if not selected:
+            return
+
+        values = self.user_tree.item(selected[0], "values")
+
+        self.selected_user_id = int(values[0])
+        self.username_var.set(values[1])
+        self.fullname_var.set(values[2])
+        self.email_var.set(values[3])
+        self.password_var.set("")
+
+    def clear_user_form(self):
+        self.selected_user_id = None
+        self.username_var.set("")
+        self.fullname_var.set("")
+        self.email_var.set("")
+        self.password_var.set("")
+        self.user_tree.selection_remove(
+            self.user_tree.selection()
+        )
+
+    def add_user(self):
+        username = self.username_var.get().strip()
+        fullname = self.fullname_var.get().strip()
+        email = self.email_var.get().strip() or None
+        password = self.password_var.get()
+
+        if not username or not fullname or not password:
+            messagebox.showwarning(
+                "Required", "Username, Full Name and Password are required."
+            )
+            return
+
+        if len(password) < 6:
+            messagebox.showwarning(
+                "Password", "Password must contain at least 6 characters."
+            )
+            return
+
+        conn = None
+        try:
+            password_hash = bcrypt.hashpw(
+                password.encode("utf-8"),
+                bcrypt.gensalt()
+            ).decode("utf-8")
+
+            conn = get_connection()
+            cur = conn.cursor()
+
+            cur.execute("""
+                INSERT INTO users
+                (username, password_hash, full_name, email)
+                VALUES (%s, %s, %s, %s)
+            """, (username, password_hash, fullname, email))
+
+            conn.commit()
+            cur.close()
+
+            messagebox.showinfo("Success", "User added successfully.")
+            self.clear_user_form()
+            self.load_users()
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def update_user(self):
+        if not hasattr(self, "selected_user_id"):
+            messagebox.showwarning("Select User", "Please select a user.")
+            return
+
+        username = self.username_var.get().strip()
+        fullname = self.fullname_var.get().strip()
+        email = self.email_var.get().strip() or None
+        password = self.password_var.get()
+
+        if not username or not fullname:
+            messagebox.showwarning(
+                "Required", "Username and Full Name are required."
+            )
+            return
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+
+            if password:
+                if len(password) < 6:
+                    messagebox.showwarning(
+                        "Password", "Password must contain at least 6 characters."
+                    )
+                    return
+
+                password_hash = bcrypt.hashpw(
+                    password.encode("utf-8"),
+                    bcrypt.gensalt()
+                ).decode("utf-8")
+
+                cur.execute("""
+                    UPDATE users
+                    SET username=%s, full_name=%s,
+                        email=%s, password_hash=%s
+                    WHERE user_id=%s
+                """, (
+                    username, fullname, email,
+                    password_hash, self.selected_user_id
+                ))
+            else:
+                cur.execute("""
+                    UPDATE users
+                    SET username=%s, full_name=%s, email=%s
+                    WHERE user_id=%s
+                """, (
+                    username, fullname, email,
+                    self.selected_user_id
+                ))
+
+            conn.commit()
+            cur.close()
+
+            messagebox.showinfo("Success", "User updated successfully.")
+            self.clear_user_form()
+            self.load_users()
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def toggle_user(self):
+        selected = self.user_tree.selection()
+        if not selected:
+            messagebox.showwarning("Select User", "Please select a user.")
+            return
+
+        values = self.user_tree.item(selected[0], "values")
+        user_id = int(values[0])
+
+        if user_id == getattr(self, "current_user_id", None):
+            messagebox.showwarning(
+                "Not Allowed", "You cannot deactivate the current user."
+            )
+            return
+
+        new_status = values[4] != "Active"
+
+        if not messagebox.askyesno(
+            "Confirm",
+            "Change this user's active status?"
+        ):
+            return
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                UPDATE users SET is_active=%s
+                WHERE user_id=%s
+            """, (new_status, user_id))
+            conn.commit()
+            cur.close()
+
+            self.load_users()
+            self.clear_user_form()
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def build_role_tab(self):
+        form = ttk.LabelFrame(
+            self.role_tab, text="Role Information", padding=12
+        )
+        form.pack(fill="x", padx=10, pady=10)
+
+        self.role_name_var = tk.StringVar()
+        self.role_desc_var = tk.StringVar()
+
+        ttk.Label(form, text="Role Name").grid(
+            row=0, column=0, padx=8, pady=8
+        )
+        ttk.Entry(
+            form, textvariable=self.role_name_var, width=30
+        ).grid(row=0, column=1, padx=8, pady=8)
+
+        ttk.Label(form, text="Description").grid(
+            row=0, column=2, padx=8, pady=8
+        )
+        ttk.Entry(
+            form, textvariable=self.role_desc_var, width=40
+        ).grid(row=0, column=3, padx=8, pady=8)
+
+        ttk.Button(
+            form, text="Add Role", command=self.add_role
+        ).grid(row=0, column=4, padx=8)
+
+        ttk.Button(
+            form, text="Update Role", command=self.update_role
+        ).grid(row=0, column=5, padx=8)
+
+        ttk.Button(
+            form, text="Clear", command=self.clear_role_form
+        ).grid(row=0, column=6, padx=8)
+
+        self.role_tree = ttk.Treeview(
+            self.role_tab,
+            columns=("role_id", "role_name", "description"),
+            show="headings"
+        )
+
+        for col, heading in [
+            ("role_id", "Role ID"),
+            ("role_name", "Role Name"),
+            ("description", "Description")
+        ]:
+            self.role_tree.heading(col, text=heading)
+            self.role_tree.column(col, width=220)
+
+        self.role_tree.pack(
+            fill="both", expand=True, padx=10, pady=10
+        )
+        self.role_tree.bind(
+            "<<TreeviewSelect>>", self.select_role
+        )
+
+    def load_roles(self):
+        self.role_tree.delete(*self.role_tree.get_children())
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT role_id, role_name, description
+                FROM roles ORDER BY role_id
+            """)
+            for row in cur.fetchall():
+                self.role_tree.insert(
+                    "", "end",
+                    values=(row[0], row[1], row[2] or "")
+                )
+            cur.close()
+        except Exception as e:
+            messagebox.showerror("Database Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+        self.refresh_role_dropdowns()
+
+    def select_role(self, event=None):
+        selected = self.role_tree.selection()
+        if not selected:
+            return
+        values = self.role_tree.item(selected[0], "values")
+        self.selected_role_id = int(values[0])
+        self.role_name_var.set(values[1])
+        self.role_desc_var.set(values[2])
+
+    def clear_role_form(self):
+        self.selected_role_id = None
+        self.role_name_var.set("")
+        self.role_desc_var.set("")
+        self.role_tree.selection_remove(
+            self.role_tree.selection()
+        )
+
+    def add_role(self):
+        name = self.role_name_var.get().strip()
+        description = self.role_desc_var.get().strip()
+
+        if not name:
+            messagebox.showwarning("Required", "Enter a role name.")
+            return
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT INTO roles (role_name, description)
+                VALUES (%s, %s)
+            """, (name, description or None))
+            conn.commit()
+            cur.close()
+
+            messagebox.showinfo("Success", "Role added successfully.")
+            self.clear_role_form()
+            self.load_roles()
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def update_role(self):
+        if not hasattr(self, "selected_role_id"):
+            messagebox.showwarning("Select Role", "Select a role first.")
+            return
+
+        name = self.role_name_var.get().strip()
+        description = self.role_desc_var.get().strip()
+
+        if not name:
+            messagebox.showwarning("Required", "Enter a role name.")
+            return
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                UPDATE roles SET role_name=%s, description=%s
+                WHERE role_id=%s
+            """, (
+                name, description or None,
+                self.selected_role_id
+            ))
+            conn.commit()
+            cur.close()
+
+            messagebox.showinfo("Success", "Role updated successfully.")
+            self.clear_role_form()
+            self.load_roles()
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def build_assignment_tab(self):
+        frame = ttk.LabelFrame(
+            self.assignment_tab,
+            text="Assign Role to User",
+            padding=20
+        )
+        frame.pack(fill="x", padx=20, pady=20)
+
+        self.assign_user_var = tk.StringVar()
+        self.assign_role_var = tk.StringVar()
+
+        ttk.Label(frame, text="User").grid(
+            row=0, column=0, padx=10, pady=10
+        )
+        self.assign_user_combo = ttk.Combobox(
+            frame, textvariable=self.assign_user_var,
+            state="readonly", width=35
+        )
+        self.assign_user_combo.grid(
+            row=0, column=1, padx=10, pady=10
+        )
+
+        ttk.Label(frame, text="Role").grid(
+            row=1, column=0, padx=10, pady=10
+        )
+        self.assign_role_combo = ttk.Combobox(
+            frame, textvariable=self.assign_role_var,
+            state="readonly", width=35
+        )
+        self.assign_role_combo.grid(
+            row=1, column=1, padx=10, pady=10
+        )
+
+        ttk.Button(
+            frame, text="Assign Role",
+            command=self.assign_role
+        ).grid(row=2, column=0, padx=10, pady=15)
+
+        ttk.Button(
+            frame, text="Remove Role",
+            command=self.remove_role
+        ).grid(row=2, column=1, padx=10, pady=15)
+
+        self.assignment_tree = ttk.Treeview(
+            self.assignment_tab,
+            columns=("username", "role"),
+            show="headings"
+        )
+        self.assignment_tree.heading("username", text="Username")
+        self.assignment_tree.heading("role", text="Assigned Role")
+        self.assignment_tree.column("username", width=250)
+        self.assignment_tree.column("role", width=250)
+        self.assignment_tree.pack(
+            fill="both", expand=True, padx=15, pady=10
+        )
+
+        self.load_assignments()
+        self.refresh_role_dropdowns()
+
+    def refresh_role_dropdowns(self):
+        if not hasattr(self, "assign_role_combo"):
+            return
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT user_id, username FROM users
+                WHERE is_active = TRUE ORDER BY username
+            """)
+            self.user_options = {
+                f"{row[1]} (ID: {row[0]})": row[0]
+                for row in cur.fetchall()
+            }
+            self.assign_user_combo["values"] = list(
+                self.user_options.keys()
+            )
+
+            cur.execute("""
+                SELECT role_id, role_name FROM roles
+                ORDER BY role_name
+            """)
+            self.role_options = {
+                f"{row[1]} (ID: {row[0]})": row[0]
+                for row in cur.fetchall()
+            }
+            self.assign_role_combo["values"] = list(
+                self.role_options.keys()
+            )
+            cur.close()
+        except Exception as e:
+            messagebox.showerror("Database Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def assign_role(self):
+        user_label = self.assign_user_var.get()
+        role_label = self.assign_role_var.get()
+
+        if user_label not in getattr(self, "user_options", {}):
+            messagebox.showwarning("Required", "Select a user.")
+            return
+        if role_label not in getattr(self, "role_options", {}):
+            messagebox.showwarning("Required", "Select a role.")
+            return
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT INTO user_roles (user_id, role_id)
+                VALUES (%s, %s)
+                ON CONFLICT (user_id, role_id) DO NOTHING
+            """, (
+                self.user_options[user_label],
+                self.role_options[role_label]
+            ))
+            conn.commit()
+            cur.close()
+
+            messagebox.showinfo("Success", "Role assigned successfully.")
+            self.load_assignments()
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def load_assignments(self):
+        if not hasattr(self, "assignment_tree"):
+            return
+
+        self.assignment_tree.delete(
+            *self.assignment_tree.get_children()
+        )
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT u.username, r.role_name
+                FROM user_roles ur
+                JOIN users u ON ur.user_id = u.user_id
+                JOIN roles r ON ur.role_id = r.role_id
+                ORDER BY u.username, r.role_name
+            """)
+            for row in cur.fetchall():
+                self.assignment_tree.insert(
+                    "", "end", values=row
+                )
+            cur.close()
+        except Exception as e:
+            messagebox.showerror("Database Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def remove_role(self):
+        user_label = self.assign_user_var.get()
+        role_label = self.assign_role_var.get()
+
+        if user_label not in getattr(self, "user_options", {}):
+            messagebox.showwarning("Required", "Select a user.")
+            return
+        if role_label not in getattr(self, "role_options", {}):
+            messagebox.showwarning("Required", "Select a role.")
+            return
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                DELETE FROM user_roles
+                WHERE user_id=%s AND role_id=%s
+            """, (
+                self.user_options[user_label],
+                self.role_options[role_label]
+            ))
+
+            if cur.rowcount == 0:
+                conn.rollback()
+                messagebox.showinfo(
+                    "Info", "This role is not assigned to this user."
+                )
+            else:
+                conn.commit()
+                messagebox.showinfo(
+                    "Success", "Role removed successfully."
+                )
+
+            cur.close()
+            self.load_assignments()
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def build_permission_tab(self):
+        frame = ttk.LabelFrame(
+            self.permission_tab,
+            text="Permission Management",
+            padding=15
+        )
+        frame.pack(fill="x", padx=15, pady=15)
+
+        self.permission_name_var = tk.StringVar()
+        self.permission_desc_var = tk.StringVar()
+        self.permission_role_var = tk.StringVar()
+
+        ttk.Label(frame, text="Permission Name").grid(
+            row=0, column=0, padx=8, pady=8
+        )
+        ttk.Entry(
+            frame, textvariable=self.permission_name_var,
+            width=30
+        ).grid(row=0, column=1, padx=8, pady=8)
+
+        ttk.Label(frame, text="Description").grid(
+            row=0, column=2, padx=8, pady=8
+        )
+        ttk.Entry(
+            frame, textvariable=self.permission_desc_var,
+            width=35
+        ).grid(row=0, column=3, padx=8, pady=8)
+
+        ttk.Button(
+            frame, text="Add Permission",
+            command=self.add_permission
+        ).grid(row=0, column=4, padx=8)
+
+        ttk.Label(frame, text="Role").grid(
+            row=1, column=0, padx=8, pady=8
+        )
+        self.permission_role_combo = ttk.Combobox(
+            frame, textvariable=self.permission_role_var,
+            state="readonly", width=28
+        )
+        self.permission_role_combo.grid(
+            row=1, column=1, padx=8, pady=8
+        )
+
+        ttk.Button(
+            frame, text="Assign Permission",
+            command=self.assign_permission
+        ).grid(row=1, column=2, padx=8)
+
+        ttk.Button(
+            frame, text="Remove Permission",
+            command=self.remove_permission
+        ).grid(row=1, column=3, padx=8)
+
+        self.permission_tree = ttk.Treeview(
+            self.permission_tab,
+            columns=("permission_id", "permission", "description"),
+            show="headings"
+        )
+
+        for col, heading in [
+            ("permission_id", "ID"),
+            ("permission", "Permission"),
+            ("description", "Description")
+        ]:
+            self.permission_tree.heading(col, text=heading)
+            self.permission_tree.column(col, width=250)
+
+        self.permission_tree.pack(
+            fill="both", expand=True, padx=15, pady=10
+        )
+
+    def load_permissions(self):
+        self.permission_tree.delete(
+            *self.permission_tree.get_children()
+        )
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                SELECT permission_id, permission_name, description
+                FROM permissions ORDER BY permission_id
+            """)
+            for row in cur.fetchall():
+                self.permission_tree.insert(
+                    "", "end",
+                    values=(row[0], row[1], row[2] or "")
+                )
+
+            cur.execute("""
+                SELECT role_id, role_name FROM roles
+                ORDER BY role_name
+            """)
+            self.permission_role_options = {
+                f"{row[1]} (ID: {row[0]})": row[0]
+                for row in cur.fetchall()
+            }
+
+            self.permission_role_combo["values"] = list(
+                self.permission_role_options.keys()
+            )
+            cur.close()
+        except Exception as e:
+            messagebox.showerror("Database Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def add_permission(self):
+        name = self.permission_name_var.get().strip()
+        description = self.permission_desc_var.get().strip()
+
+        if not name:
+            messagebox.showwarning(
+                "Required", "Enter a permission name."
+            )
+            return
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT INTO permissions (permission_name, description)
+                VALUES (%s, %s)
+            """, (name, description or None))
+            conn.commit()
+            cur.close()
+
+            self.permission_name_var.set("")
+            self.permission_desc_var.set("")
+            self.load_permissions()
+            messagebox.showinfo(
+                "Success", "Permission added successfully."
+            )
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def assign_permission(self):
+        role_label = self.permission_role_var.get()
+        if role_label not in getattr(
+            self, "permission_role_options", {}
+        ):
+            messagebox.showwarning("Required", "Select a role.")
+            return
+
+        selected = self.permission_tree.selection()
+        if not selected:
+            messagebox.showwarning(
+                "Required", "Select a permission from the list."
+            )
+            return
+
+        permission_id = int(
+            self.permission_tree.item(
+                selected[0], "values"
+            )[0]
+        )
+        role_id = self.permission_role_options[role_label]
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                INSERT INTO role_permissions (role_id, permission_id)
+                VALUES (%s, %s)
+                ON CONFLICT (role_id, permission_id) DO NOTHING
+            """, (role_id, permission_id))
+            conn.commit()
+            cur.close()
+
+            messagebox.showinfo(
+                "Success", "Permission assigned to role."
+            )
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
+
+    def remove_permission(self):
+        role_label = self.permission_role_var.get()
+        if role_label not in getattr(
+            self, "permission_role_options", {}
+        ):
+            messagebox.showwarning("Required", "Select a role.")
+            return
+
+        selected = self.permission_tree.selection()
+        if not selected:
+            messagebox.showwarning(
+                "Required", "Select a permission from the list."
+            )
+            return
+
+        permission_id = int(
+            self.permission_tree.item(
+                selected[0], "values"
+            )[0]
+        )
+        role_id = self.permission_role_options[role_label]
+
+        conn = None
+        try:
+            conn = get_connection()
+            cur = conn.cursor()
+            cur.execute("""
+                DELETE FROM role_permissions
+                WHERE role_id=%s AND permission_id=%s
+            """, (role_id, permission_id))
+
+            if cur.rowcount == 0:
+                conn.rollback()
+                messagebox.showinfo(
+                    "Info", "Permission was not assigned to this role."
+                )
+            else:
+                conn.commit()
+                messagebox.showinfo(
+                    "Success", "Permission removed successfully."
+                )
+
+            cur.close()
+
+        except Exception as e:
+            if conn:
+                conn.rollback()
+            messagebox.showerror("Error", str(e))
+        finally:
+            if conn:
+                conn.close()
